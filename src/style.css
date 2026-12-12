@@ -1,0 +1,14 @@
+window.camera { background: #101114; color: white; }
+window.camera headerbar { background: none; box-shadow: none; }
+.shutter { min-width: 56px; min-height: 56px; padding: 0; border-radius: 99px; background: white; border: 4px solid #101114; box-shadow: 0 0 0 3px white; margin: 6px; transition: 150ms; }
+.shutter:hover { background: #dfe3ea; }
+.shutter:active { background: #b9c0cc; }
+.shutter:disabled { opacity: 0.3; }
+.shutter.film { background: #f0443a; }
+.shutter.film:hover { background: #ff5a50; }
+.shutter.running { min-width: 26px; min-height: 26px; border-width: 19px; box-shadow: 0 0 0 3px #f0443a; }
+.last { padding: 0; min-width: 52px; min-height: 52px; border-radius: 10px; }
+.last picture { border-radius: 10px; }
+.countdown { font-size: 110pt; font-weight: 800; color: white; text-shadow: 0 2px 16px rgba(0,0,0,0.6); }
+.time { background: #d32f26; color: white; border-radius: 99px; padding: 3px 12px; font-weight: 700; margin: 12px; }
+.flash { background: white; }

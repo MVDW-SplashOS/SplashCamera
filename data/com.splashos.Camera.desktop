@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Camera
+Comment=Take pictures and record videos with your webcam
+Exec=splash-camera
+Icon=com.splashos.Camera
+Terminal=false
+Categories=GTK;AudioVideo;Photography;
+Keywords=photo;picture;webcam;video;snapshot;selfie;
+StartupNotify=true

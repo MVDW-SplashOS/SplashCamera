@@ -1,0 +1,9 @@
+# Basic package metadata
+package: "Splash_camera"
+version: "0.1.0"
+
+# Build information
+build:
+  1:
+    script: "splash_camera.sh"
+    patch: false
