@@ -127,7 +127,9 @@ impl Window {
         view.add_top_bar(&header);
         view.set_content(Some(&toasts));
         view.add_bottom_bar(&bar);
-        let window = adw::ApplicationWindow::builder().application(app).title("Camera").default_width(860).default_height(640).width_request(360).height_request(360).content(&view).css_classes(["camera"]).build();
+        let window = adw::ApplicationWindow::builder().application(app).title("Camera").default_width(860).default_height(640).width_request(360).height_request(360).content(&view).build();
+        // not in the builder: that takes GTK's own classes away
+        window.add_css_class("camera");
 
         let w = Rc::new(Window {
             window, shutter, pages, preview, app: app.clone(), empty, film_button, last_button, switch, count, time, flash, toasts, camera_menu,
