@@ -393,7 +393,7 @@ impl Window {
         if !(if held { self.live.bar.ready() } else { self.live.free() }) {
             return;
         }
-        let Some(p) = self.newest.borrow().clone() else { return };
+        let Some(p) = self.newest.borrow().as_ref().filter(|p| held || self.live.new_to(p)).cloned() else { return };
         let weak = Rc::downgrade(self);
         let live = self.live.clone();
         glib::spawn_future_local(async move {
