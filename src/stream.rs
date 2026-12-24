@@ -4,8 +4,9 @@
 use crate::mkv::{Writer, RATE};
 use crate::picture::{self, Rgb};
 use crate::sound::Microphone;
-use crate::v4l::{Capture, Mode, Pixels};
+use crate::v4l::Pixels;
 use async_channel::{Receiver, Sender};
+use splash_v4l::Source;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -87,35 +88,6 @@ impl Drop for Stream {
             let _ = t.join();
         }
         let _ = self.stop_film()();
-    }
-}
-
-/// Where the pictures come from.
-enum Source {
-    Camera(Capture),
-    /// not a camera: a file, read again for every picture
-    File(PathBuf),
-}
-
-impl Source {
-    fn open(path: &Path) -> io::Result<(Source, Mode, usize)> {
-        if path.is_file() {
-            // the size is in the file
-            return Ok((Source::File(path.into()), Mode { pixels: Pixels::Mjpeg, width: 0, height: 0, fps: 20.0 }, 0));
-        }
-        let c = Capture::start(path)?;
-        let (mode, stride) = (c.mode, c.stride);
-        Ok((Source::Camera(c), mode, stride))
-    }
-
-    fn next(&mut self) -> io::Result<Option<Vec<u8>>> {
-        match self {
-            Source::Camera(c) => c.next(200, |b| b.to_vec()),
-            Source::File(p) => {
-                std::thread::sleep(Duration::from_millis(50));
-                std::fs::read(p).map(Some)
-            }
-        }
     }
 }
 

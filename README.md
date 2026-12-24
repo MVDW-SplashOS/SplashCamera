@@ -24,11 +24,10 @@ IPU6), QR codes, smaller video files.
 
 | File | What |
 |------|------|
-| `src/v4l.rs` | Video4Linux: finding cameras, getting pictures |
-| `src/picture.rs` | YUV and JPEG to RGB and back |
 | `src/stream.rs` | the thread that runs the camera and writes the files |
 | `src/mkv.rs` | the Matroska writer |
 | `src/sound.rs` | the microphone, through `pw-record` |
+| `splash-v4l` in [SplashKit](https://github.com/MVDW-SplashOS/SplashKit) | finding cameras, and their pictures as RGB and JPEG |
 | `src/preview.rs` | the widget with the picture |
 | `src/translate.rs` | reads and translates while the camera goes on |
 | `src/gui.rs` | the window |
