@@ -2,17 +2,21 @@
 
 use crate::preview::Preview;
 use crate::stream::{Event, Stream};
+use crate::picture::{self, Rgb};
+use crate::translate::Live;
 use crate::v4l::{self, Camera};
 use crate::{ui, APP_ID};
 use adw::prelude::*;
-use gtk::{gdk_pixbuf, gio, glib};
+use gtk::{gio, glib};
+use splash_translate_ui::translate::Found;
+use splash_translate_ui::{label, manage, STYLE};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 pub fn startup(app: &adw::Application) {
-    ui::style(include_str!("style.css"));
+    ui::style(&[STYLE, include_str!("style.css")].concat());
     ui::about!(app, APP_ID, "Camera");
     // pictures look better on dark
     app.style_manager().set_color_scheme(adw::ColorScheme::ForceDark);
@@ -21,12 +25,21 @@ pub fn startup(app: &adw::Application) {
     app.set_accels_for_action("window.close", &["<Control>w"]);
 }
 
-pub fn activate(app: &adw::Application) {
+thread_local! {
+    static WINDOW: RefCell<std::rc::Weak<Window>> = const { RefCell::new(std::rc::Weak::new()) };
+}
+
+pub fn activate(app: &adw::Application, translate: bool) {
     // one: a camera gives its pictures to one
-    match app.active_window() {
-        Some(w) => w.present(),
-        None => Window::new(app).window.present(),
+    let w = WINDOW.with_borrow(|w| w.upgrade()).filter(|w| app.windows().contains(w.window.upcast_ref())).unwrap_or_else(|| {
+        let w = Window::new(app);
+        WINDOW.set(Rc::downgrade(&w));
+        w
+    });
+    if translate {
+        w.translate_button.set_active(true);
     }
+    w.window.present();
 }
 
 pub struct Window {
@@ -35,6 +48,17 @@ pub struct Window {
     pub pages: gtk::Stack,
     pub preview: Preview,
     pub last: RefCell<Option<PathBuf>>,
+    pub translate_button: gtk::ToggleButton,
+    pub live: Rc<Live>,
+    /// the translations that are shown
+    pub found: RefCell<Vec<Found>>,
+    /// the picture that is held still
+    held: Cell<bool>,
+    /// the newest picture, while translating
+    newest: RefCell<Option<Rgb>>,
+    /// what went wrong with it, said once
+    wrong: RefCell<String>,
+    copy: gtk::Button,
     app: adw::Application,
     empty: adw::StatusPage,
     film_button: gtk::ToggleButton,
@@ -98,6 +122,7 @@ impl Window {
         other.append(Some("_Mirror the Preview"), Some("win.mirror"));
         other.append(Some("Record _Sound"), Some("win.sound"));
         other.append(Some("Open the _Folder"), Some("win.folder"));
+        other.append(Some("_Languages to Translate"), Some("win.languages"));
         menu.append_section(None, &other);
         let about = gio::Menu::new();
         about.append(Some("_About Camera"), Some("app.about"));
@@ -110,6 +135,14 @@ impl Window {
         let kinds = gtk::Box::builder().css_classes(["linked"]).valign(gtk::Align::Center).build();
         kinds.append(&photo);
         kinds.append(&film_button);
+        let translate_button = gtk::ToggleButton::builder().icon_name("splash-translate-symbolic").tooltip_text("Translate").group(&photo).build();
+        kinds.append(&translate_button);
+        let live = Live::new();
+        live.bar.widget.set_margin_start(12);
+        live.bar.widget.set_margin_end(12);
+        live.bar.widget.set_margin_bottom(6);
+        live.bar.widget.set_visible(false);
+        let copy = gtk::Button::builder().icon_name("edit-copy-symbolic").tooltip_text("Copy the Translation").action_name("win.copy").css_classes(["flat", "circular"]).valign(gtk::Align::Center).visible(false).build();
         let shutter = gtk::Button::builder().css_classes(["shutter"]).tooltip_text("Take a Photo").action_name("win.shutter").valign(gtk::Align::Center).build();
         let switch = ui::icon_button("view-refresh-symbolic", "Next Camera");
         switch.set_action_name(Some("win.next"));
@@ -118,6 +151,7 @@ impl Window {
         let last_button = gtk::Button::builder().css_classes(["last", "flat"]).tooltip_text("Open the Last One").action_name("win.open-last").visible(false).valign(gtk::Align::Center).build();
         let left = gtk::Box::builder().spacing(12).build();
         left.append(&last_button);
+        left.append(&copy);
         let right = gtk::Box::builder().spacing(12).build();
         right.append(&kinds);
         right.append(&switch);
@@ -125,6 +159,7 @@ impl Window {
 
         let view = adw::ToolbarView::new();
         view.add_top_bar(&header);
+        view.add_top_bar(&live.bar.widget);
         view.set_content(Some(&toasts));
         view.add_bottom_bar(&bar);
         let window = adw::ApplicationWindow::builder().application(app).title("Camera").default_width(860).default_height(640).width_request(360).height_request(360).content(&view).build();
@@ -132,7 +167,8 @@ impl Window {
         window.add_css_class("camera");
 
         let w = Rc::new(Window {
-            window, shutter, pages, preview, app: app.clone(), empty, film_button, last_button, switch, count, time, flash, toasts, camera_menu,
+            window, shutter, pages, preview, translate_button, live, copy, app: app.clone(),
+            found: RefCell::default(), held: Cell::new(false), newest: RefCell::default(), wrong: RefCell::default(), empty, film_button, last_button, switch, count, time, flash, toasts, camera_menu,
             last: RefCell::default(), settings: RefCell::new(settings), cameras: RefCell::default(), camera: RefCell::default(), stream: RefCell::default(), turn: Cell::new(0), counting: RefCell::default(), filming: RefCell::default(), watch: RefCell::default(),
         });
         w.actions();
@@ -148,10 +184,42 @@ impl Window {
                 w.shutter.set_tooltip_text(Some(if b.is_active() { "Record a Video" } else { "Take a Photo" }));
             }
         });
+        let weak = Rc::downgrade(&w);
+        w.translate_button.connect_toggled(move |b| {
+            if let Some(w) = weak.upgrade() {
+                w.set_translate(b.is_active());
+            }
+        });
+        let weak = Rc::downgrade(&w);
+        w.live.bar.connect_changed(move || {
+            if let Some(w) = weak.upgrade().filter(|w| w.translate_button.is_active()) {
+                w.live.clear();
+                w.set_found(Vec::new());
+                if w.held.get() {
+                    w.read();
+                }
+            }
+        });
+        // a click on a translation copies it
+        let click = gtk::GestureClick::new();
+        let weak = Rc::downgrade(&w);
+        click.connect_released(move |_, _, x, y| {
+            let Some(w) = weak.upgrade() else { return };
+            let Some(p) = w.preview.point(x, y) else { return };
+            let text = w.found.borrow().iter().find(|f| f.block.place.has(p)).map(|f| f.text.clone());
+            if let Some(t) = text {
+                w.window.clipboard().set_text(&t);
+                w.say("Copied");
+            }
+        });
+        w.preview.add_controller(click);
         let keep = RefCell::new(Some(w.clone()));
-        w.window.connect_destroy(move |_| {
-            if let Some(w) = keep.take() {
+        // not `destroy`: that waits for us to let go
+        app.connect_window_removed(move |_, gone| {
+            let ours = keep.borrow().as_ref().is_some_and(|w| w.window.upcast_ref::<gtk::Window>() == gone);
+            if let Some(w) = ours.then(|| keep.take()).flatten() {
                 w.cancel_countdown();
+                w.live.clear();
                 w.stop_film();
                 w.turn.set(w.turn.get() + 1);
                 w.stream.take();
@@ -200,6 +268,17 @@ impl Window {
                 w.use_camera(c.clone());
             }
         });
+        on("translate", &["<Control>t"], |w| w.translate_button.set_active(true));
+        on("languages", &[], |w| {
+            manage(&w.live.bar, &w.window);
+        });
+        on("copy", &["<Control>c"], |w| {
+            let all = w.found.borrow().iter().map(|f| f.text.clone()).collect::<Vec<_>>().join("\n");
+            if !all.is_empty() {
+                w.window.clipboard().set_text(&all);
+                w.say("Copied");
+            }
+        });
         on("open-last", &[], |w| {
             if let Some(p) = w.last.borrow().clone() {
                 w.open(&p);
@@ -231,7 +310,7 @@ impl Window {
         };
         let s = |k| self.settings.borrow().bool(k, true);
         let (mirror, sound) = (s("mirror"), s("sound"));
-        toggle("mirror", Some("<Control>m"), mirror, |w, on| w.preview.set_mirror(on));
+        toggle("mirror", Some("<Control>m"), mirror, |w, on| w.preview.set_mirror(on && !w.translate_button.is_active()));
         toggle("sound", None, sound, |_, _| {});
 
         let now = self.settings.borrow().string("countdown").unwrap_or("0".into());
@@ -256,6 +335,86 @@ impl Window {
             }
         });
         self.window.add_action(&which);
+    }
+
+    // ---- translating ----
+
+    fn set_translate(self: &Rc<Self>, on: bool) {
+        self.cancel_countdown();
+        if on {
+            self.stop_film();
+        }
+        self.live.clear();
+        self.live.bar.widget.set_visible(on);
+        let mirror = self.window.action_state("mirror").and_then(|v| v.get()).unwrap_or(true);
+        self.preview.set_mirror(mirror && !on);
+        self.hold(false);
+        self.newest.take();
+        self.wrong.take();
+        if on {
+            self.shutter.add_css_class("translate");
+            // languages may have come in the Translate app
+            self.live.bar.again();
+        } else {
+            self.shutter.remove_css_class("translate");
+            self.shutter.set_tooltip_text(Some(if self.film_button.is_active() { "Record a Video" } else { "Take a Photo" }));
+        }
+    }
+
+    /// Keep this picture, to read it at ease.
+    fn hold(self: &Rc<Self>, on: bool) {
+        self.held.set(on);
+        self.set_found(Vec::new());
+        self.shutter.set_tooltip_text(Some(if on { "Go On" } else { "Hold the Picture" }));
+        if on {
+            self.shutter.add_css_class("held");
+        } else {
+            self.shutter.remove_css_class("held");
+        }
+    }
+
+    /// Without a camera nothing is held or shown.
+    fn hold_for_nothing(self: &Rc<Self>) {
+        if self.translate_button.is_active() {
+            self.hold(false);
+        }
+    }
+
+    fn set_found(&self, all: Vec<Found>) {
+        self.copy.set_visible(!all.is_empty());
+        self.preview.set_labels(all.iter().map(|f| label(f, &self.preview)).collect());
+        self.found.replace(all);
+    }
+
+    /// Reads the newest picture, unless it still reads another.
+    fn read(self: &Rc<Self>) {
+        let held = self.held.get();
+        // what is held is read however busy it was: the clearing let go of that
+        if !(if held { self.live.bar.ready() } else { self.live.free() }) {
+            return;
+        }
+        let Some(p) = self.newest.borrow().clone() else { return };
+        let weak = Rc::downgrade(self);
+        let live = self.live.clone();
+        glib::spawn_future_local(async move {
+            let Some(r) = live.read(p, held).await else { return };
+            let Some(w) = weak.upgrade() else { return };
+            match r {
+                Ok(all) => {
+                    w.wrong.take();
+                    if held && all.is_empty() {
+                        w.say("There is nothing to translate in this picture");
+                    }
+                    w.set_found(all);
+                }
+                // not again for every picture
+                Err(e) if *w.wrong.borrow() != e => {
+                    w.say(&e);
+                    w.wrong.replace(e);
+                }
+                Err(_) => {}
+            }
+        });
     }
 
     // ---- cameras ----
@@ -302,6 +461,9 @@ impl Window {
         // waits for its thread
         gio::spawn_blocking(move || drop(old));
         self.preview.show(None);
+        self.live.clear();
+        self.newest.take();
+        self.hold_for_nothing();
         self.empty.set_icon_name(Some("camera-disabled-symbolic"));
         self.empty.set_title(title);
         self.empty.set_description(Some(&glib::markup_escape_text(text)));
@@ -324,6 +486,8 @@ impl Window {
         self.turn.set(turn);
         self.window.action_set_enabled("win.shutter", false);
         self.pages.set_visible_child_name("starting");
+        self.live.clear();
+        self.hold_for_nothing();
         if let Some(a) = self.window.lookup_action("camera").and_downcast::<gio::SimpleAction>() {
             a.set_state(&c.path.to_string_lossy().to_variant());
         }
@@ -353,7 +517,13 @@ impl Window {
     fn event(self: &Rc<Self>, e: Event) {
         match e {
             Event::Picture(p) => {
-                self.preview.show(Some(p));
+                if self.translate_button.is_active() && !self.held.get() {
+                    self.newest.replace(Some(p.clone()));
+                    self.read();
+                }
+                if !self.held.get() {
+                    self.preview.show(Some(p));
+                }
                 if self.pages.visible_child_name().as_deref() != Some("camera") {
                     self.pages.set_visible_child_name("camera");
                     self.window.action_set_enabled("win.shutter", true);
@@ -390,6 +560,12 @@ impl Window {
     fn press(self: &Rc<Self>) {
         if self.filming.borrow().is_some() {
             return self.stop_film();
+        }
+        if self.translate_button.is_active() {
+            let on = !self.held.get() && self.newest.borrow().is_some();
+            self.live.clear();
+            self.hold(on);
+            return if on { self.read() };
         }
         // again while counting: not after all
         if self.cancel_countdown() || self.stream.borrow().is_none() {
@@ -517,14 +693,10 @@ impl Window {
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let q = p.clone();
-            let small = gio::spawn_blocking(move || {
-                let b = gdk_pixbuf::Pixbuf::from_file_at_scale(&q, 160, 160, true).ok()?;
-                Some((b.width(), b.height(), b.rowstride(), b.read_pixel_bytes().to_vec()))
-            })
-            .await;
+            let small = gio::spawn_blocking(move || picture::small(&q, 160)).await;
             let Some(w) = weak.upgrade().filter(|w| w.last.borrow().as_ref() == Some(&p)) else { return };
-            if let Ok(Some((width, height, stride, data))) = small {
-                let t = gtk::gdk::MemoryTexture::new(width, height, gtk::gdk::MemoryFormat::R8g8b8, &glib::Bytes::from_owned(data), stride as usize);
+            if let Ok(Some(p)) = small {
+                let t = gtk::gdk::MemoryTexture::new(p.width as i32, p.height as i32, gtk::gdk::MemoryFormat::R8g8b8, &glib::Bytes::from_owned(p.data), p.stride);
                 let picture = gtk::Picture::builder().paintable(&t).content_fit(gtk::ContentFit::Cover).width_request(52).height_request(52).overflow(gtk::Overflow::Hidden).build();
                 // not as large as the picture wants
                 let clamp = adw::Clamp::builder().maximum_size(52).child(&picture).height_request(52).build();

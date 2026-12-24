@@ -4,7 +4,7 @@
 use crate::mkv::{Writer, RATE};
 use crate::picture::{self, Rgb};
 use crate::sound::Microphone;
-use crate::v4l::{Capture, Pixels};
+use crate::v4l::{Capture, Mode, Pixels};
 use async_channel::{Receiver, Sender};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
@@ -90,14 +90,42 @@ impl Drop for Stream {
     }
 }
 
+/// Where the pictures come from.
+enum Source {
+    Camera(Capture),
+    /// not a camera: a file, read again for every picture
+    File(PathBuf),
+}
+
+impl Source {
+    fn open(path: &Path) -> io::Result<(Source, Mode, usize)> {
+        if path.is_file() {
+            // the size is in the file
+            return Ok((Source::File(path.into()), Mode { pixels: Pixels::Mjpeg, width: 0, height: 0, fps: 20.0 }, 0));
+        }
+        let c = Capture::start(path)?;
+        let (mode, stride) = (c.mode, c.stride);
+        Ok((Source::Camera(c), mode, stride))
+    }
+
+    fn next(&mut self) -> io::Result<Option<Vec<u8>>> {
+        match self {
+            Source::Camera(c) => c.next(200, |b| b.to_vec()),
+            Source::File(p) => {
+                std::thread::sleep(Duration::from_millis(50));
+                std::fs::read(p).map(Some)
+            }
+        }
+    }
+}
+
 fn run(path: &Path, s: &Shared, tx: &Sender<Event>) -> io::Result<()> {
-    let mut c = Capture::start(path)?;
-    let (mode, stride) = (c.mode, c.stride);
+    let (mut c, mode, stride) = Source::open(path)?;
     let mut seen = Instant::now();
     let mut microphone = None;
     while !s.stop.load(Relaxed) {
         // out of the camera's memory first: it needs that back
-        let raw = c.next(200, |b| b.to_vec())?;
+        let raw = c.next()?;
         let Some(raw) = raw else {
             // some need a while to start
             if seen.elapsed() > Duration::from_secs(8) {

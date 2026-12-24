@@ -1,7 +1,6 @@
 //! Pictures as cameras give them, to RGB and JPEG.
 
 use crate::v4l::{Mode, Pixels};
-use gtk::{gdk_pixbuf, gdk_pixbuf::prelude::*, glib};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rgb {
@@ -60,18 +59,32 @@ fn rgb(y: u8, c: [i32; 3]) -> [u8; 3] {
     c.map(|c| ((y + c) >> 8).clamp(0, 255) as u8)
 }
 
-fn unpack(b: &[u8]) -> Option<Rgb> {
-    let l = gdk_pixbuf::PixbufLoader::with_type("jpeg").ok()?;
-    let ok = l.write(&whole_jpeg(b)).is_ok();
-    // also after an error: it has to be closed
-    let ok = l.close().is_ok() && ok;
-    let p = l.pixbuf().filter(|p| ok && p.n_channels() == 3)?;
-    Some(Rgb { width: p.width() as usize, height: p.height() as usize, stride: p.rowstride() as usize, data: p.read_pixel_bytes().to_vec() })
+pub fn unpack(b: &[u8]) -> Option<Rgb> {
+    let p = image::load_from_memory_with_format(&whole_jpeg(b), image::ImageFormat::Jpeg).ok()?.into_rgb8();
+    let (width, height) = (p.width() as usize, p.height() as usize);
+    Some(Rgb { width, height, stride: width * 3, data: p.into_raw() })
 }
 
-pub fn jpeg(p: &Rgb, quality: u32) -> Option<Vec<u8>> {
-    let b = gdk_pixbuf::Pixbuf::from_bytes(&glib::Bytes::from(&p.data), gdk_pixbuf::Colorspace::Rgb, false, 8, p.width as i32, p.height as i32, p.stride as i32);
-    b.save_to_bufferv("jpeg", &[("quality", &quality.to_string())]).ok()
+pub fn jpeg(p: &Rgb, quality: u8) -> Option<Vec<u8>> {
+    let mut file = Vec::new();
+    let mut e = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut file, quality);
+    let (w, h) = (p.width as u32, p.height as u32);
+    if p.stride == p.width * 3 {
+        e.encode(&p.data, w, h, image::ExtendedColorType::Rgb8).ok()?;
+    } else {
+        let tight: Vec<u8> = p.data.chunks(p.stride).take(p.height).flat_map(|r| &r[..p.width * 3]).copied().collect();
+        e.encode(&tight, w, h, image::ExtendedColorType::Rgb8).ok()?;
+    }
+    Some(file)
+}
+
+/// A small one of a file, at most this wide and high.
+pub fn small(path: &std::path::Path, most: u32) -> Option<Rgb> {
+    let p = unpack(&std::fs::read(path).ok()?)?;
+    let p = image::RgbImage::from_raw(p.width as u32, p.height as u32, p.data)?;
+    let p = image::DynamicImage::from(p).thumbnail(most, most).into_rgb8();
+    let (width, height) = (p.width() as usize, p.height() as usize);
+    Some(Rgb { width, height, stride: width * 3, data: p.into_raw() })
 }
 
 /// The frames of many cameras leave the Huffman tables out, as everybody

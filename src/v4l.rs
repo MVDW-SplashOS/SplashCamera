@@ -95,6 +95,10 @@ fn text(b: &[u8]) -> String {
 
 /// The cameras there are. `Err`: there is something, but it is not for us.
 pub fn cameras() -> Result<Vec<Camera>, io::Error> {
+    // for trying things without one: a JPEG file that is all it sees
+    if let Some(p) = std::env::var_os("SPLASH_CAMERA_PICTURE") {
+        return Ok(vec![Camera { path: p.into(), name: "Picture".into() }]);
+    }
     let mut nodes: Vec<(u32, PathBuf)> = std::fs::read_dir("/dev")?.flatten().filter_map(|e| Some((e.file_name().to_str()?.strip_prefix("video")?.parse().ok()?, e.path()))).collect();
     nodes.sort();
     let (mut found, mut denied) = (Vec::new(), None);

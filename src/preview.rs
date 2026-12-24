@@ -1,6 +1,7 @@
 //! The picture of the camera, as a mirror if wanted.
 
 use crate::picture::Rgb;
+use splash_translate_ui::{paint, Label};
 use gtk::{gdk, glib, graphene, gsk, prelude::*, subclass::prelude::*};
 use std::cell::{Cell, RefCell};
 
@@ -8,6 +9,8 @@ use std::cell::{Cell, RefCell};
 pub struct Imp {
     texture: RefCell<Option<gdk::Texture>>,
     mirror: Cell<bool>,
+    /// translations, over the text they are of
+    labels: RefCell<Vec<Label>>,
 }
 
 #[glib::object_subclass]
@@ -25,17 +28,23 @@ impl WidgetImpl for Imp {
     fn snapshot(&self, s: &gtk::Snapshot) {
         let w = self.obj();
         let (Some(t), width, height) = (self.texture.borrow().clone(), w.width() as f32, w.height() as f32) else { return };
-        let k = (width / t.width() as f32).min(height / t.height() as f32);
-        let (tw, th) = (t.width() as f32 * k, t.height() as f32 * k);
-        let r = graphene::Rect::new((width - tw) / 2.0, (height - th) / 2.0, tw, th);
+        let (r, k) = placed(&t, width, height);
         if self.mirror.get() {
             s.translate(&graphene::Point::new(width, 0.0));
             s.scale(-1.0, 1.0);
         }
         s.push_rounded_clip(&gsk::RoundedRect::from_rect(r, 12.0));
         s.append_texture(&t, &r);
+        paint(s, &self.labels.borrow(), r.x(), r.y(), k);
         s.pop();
     }
+}
+
+/// Where the picture is, and how large a point of it.
+fn placed(t: &gdk::Texture, width: f32, height: f32) -> (graphene::Rect, f32) {
+    let k = (width / t.width() as f32).min(height / t.height() as f32);
+    let (tw, th) = (t.width() as f32 * k, t.height() as f32 * k);
+    (graphene::Rect::new((width - tw) / 2.0, (height - th) / 2.0, tw, th), k)
 }
 
 glib::wrapper! {
@@ -58,6 +67,19 @@ impl Preview {
     pub fn set_mirror(&self, on: bool) {
         self.imp().mirror.set(on);
         self.queue_draw();
+    }
+
+    /// For a picture that is no mirror: nobody could read them.
+    pub fn set_labels(&self, l: Vec<Label>) {
+        self.imp().labels.replace(l);
+        self.queue_draw();
+    }
+
+    /// The point of the picture that is here in the widget.
+    pub fn point(&self, x: f64, y: f64) -> Option<(f32, f32)> {
+        let t = self.imp().texture.borrow().clone()?;
+        let (r, k) = placed(&t, self.width() as f32, self.height() as f32);
+        Some(((x as f32 - r.x()) / k, (y as f32 - r.y()) / k))
     }
 
     pub fn has_picture(&self) -> bool {

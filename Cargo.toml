@@ -26,8 +26,15 @@ adw = { package = "libadwaita", version = "0.7", features = ["v1_5"] }
 glib = { version = "0.20", features = ["v2_68"] }
 libc = "0.2"
 async-channel = "2"
+# gdk-pixbuf reads JPEG only where the system adds it, and SplashOS does not
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 splash-ui = { git = "https://github.com/MVDW-SplashOS/SplashKit" }
+splash-translate-ui = { git = "https://github.com/MVDW-SplashOS/SplashKit" }
 
 [profile.release]
 lto = true
 strip = true
+
+# reads and translates while the tests wait
+[profile.dev.package."*"]
+opt-level = 2

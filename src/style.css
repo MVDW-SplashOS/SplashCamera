@@ -12,3 +12,7 @@ window.camera headerbar { background: none; box-shadow: none; }
 .countdown { font-size: 110pt; font-weight: 800; color: white; text-shadow: 0 2px 16px rgba(0,0,0,0.6); }
 .time { background: #d32f26; color: white; border-radius: 99px; padding: 3px 12px; font-weight: 700; margin: 12px; }
 .flash { background: white; }
+.shutter.translate { background: #3584e4; }
+.shutter.translate:hover { background: #4f97ee; }
+.shutter.held { background: #101114; }
+.shutter.held:hover { background: #23252b; }
