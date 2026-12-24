@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 pub fn startup(app: &adw::Application) {
     ui::style(include_str!("style.css"));
-    ui::about(app, APP_ID, "Camera");
+    ui::about!(app, APP_ID, "Camera");
     // pictures look better on dark
     app.style_manager().set_color_scheme(adw::ColorScheme::ForceDark);
     let a = app.clone();
